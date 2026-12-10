@@ -1,0 +1,7 @@
+requests>=2.31
+rapidfuzz>=3.0
+matplotlib>=3.7
+gradio>=4.0
+pytest>=7.0
+# LLM server (needs a GPU, e.g. Colab T4) - install on the machine that serves the model:
+# vllm

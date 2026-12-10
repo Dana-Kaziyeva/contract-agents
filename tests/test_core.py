@@ -1,0 +1,98 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from contract_review import config  # noqa: E402
+from contract_review.data import chunk_text  # noqa: E402
+from contract_review.llm import parse_json  # noqa: E402
+from contract_review.metrics import contract_counts, jaccard, prf  # noqa: E402
+from contract_review.verify import ContractIndex, merge_clauses  # noqa: E402
+
+CONTRACT = ("This Agreement is made today.\n"
+            "Either party may end this Agreement with 30 days' written notice.\n"
+            "This Agreement shall be governed by the laws of the State of New York.\n") * 40
+
+
+def test_chunk_offsets_round_trip_and_overlap():
+    chunks = chunk_text(CONTRACT, size=500, overlap=100)
+    assert chunks[0].start == 0 and chunks[-1].end == len(CONTRACT)
+    for ch in chunks:
+        assert CONTRACT[ch.start:ch.end] == ch.text
+    for a, b in zip(chunks, chunks[1:]):
+        assert b.start < a.end  # overlap
+
+
+def test_jaccard():
+    assert jaccard("a b c d", "a b c d") == 1.0
+    assert jaccard("a b", "c d") == 0.0
+    assert abs(jaccard("a b c", "a b d") - 0.5) < 1e-9
+
+
+def test_locate_exact_and_whitespace_tolerant():
+    idx = ContractIndex("Hello   world.\nThis is the   clause text that matters here.")
+    span = idx.locate("this is the clause text that matters here")
+    assert span is not None
+    assert idx.text[span[0]:span[1]].startswith("This is the")
+    assert idx.locate("completely invented sentence which is absent", fuzzy=False) is None
+
+
+def test_merge_clauses_overlapping_same_type():
+    a = {"type": "Governing Law", "start": 0, "end": 100}
+    b = {"type": "Governing Law", "start": 50, "end": 160}
+    c = {"type": "Audit Rights", "start": 0, "end": 100}
+    merged = merge_clauses([a, b, c])
+    assert len(merged) == 2
+    gl = [m for m in merged if m["type"] == "Governing Law"][0]
+    assert (gl["start"], gl["end"]) == (0, 160)
+
+
+def test_metrics_perfect_and_invented_predictions():
+    gold = {"Governing Law": ["governed by the laws of New York"], "Audit Rights": []}
+    perfect = [{"type": "Governing Law", "text": "governed by the laws of New York"}]
+    counts = contract_counts(perfect, gold)["Governing Law"]
+    assert prf(**counts)["f1"] == 1.0
+    wrong = [{"type": "Governing Law", "text": "totally different words here"}]
+    assert prf(**contract_counts(wrong, gold)["Governing Law"])["f1"] == 0.0
+
+
+def test_parse_json_variants():
+    assert parse_json('```json\n{"a": 1}\n```') == {"a": 1}
+    assert parse_json('Sure! {"a": [1, 2]} hope it helps') == {"a": [1, 2]}
+    assert parse_json("not json", default={"x": 0}) == {"x": 0}
+
+
+def test_pipeline_with_fake_llm():
+    from contract_review.pipeline import run_baseline, run_multiagent
+
+    class FakeLLM:
+        def __init__(self):
+            self.n = 0
+
+        def snapshot(self):
+            return {"calls": self.n, "cache_hits": 0, "prompt_tokens": 0, "completion_tokens": 0,
+                    "llm_seconds": 0.0}
+
+        def usage_since(self, before):
+            now = self.snapshot()
+            return {k: now[k] - before[k] for k in now}
+
+        def chat_json(self, system, user):
+            self.n += 1
+            if "fact checker" in system:
+                return {"checks": [{"id": i, "type_ok": True, "reason_ok": True} for i in range(5)]}
+            if "risk analyst" in system:
+                return {"ratings": [{"id": i, "risk": "High", "reason": "r"} for i in range(12)]}
+            if "summarize" in system:
+                return {"summary": "ok", "main_risks": ["x"]}
+            return {"clauses": [
+                {"type": "Governing Law", "quote": "governed by the laws of the State of New York",
+                 "risk": "Low", "reason": "r"},
+                {"type": "Audit Rights", "quote": "an invented sentence that is not in the contract"}]}
+
+    res = run_multiagent(FakeLLM(), CONTRACT, workers=1)
+    assert res["n_raw_invented"] > 0 and res["n_final_invented"] == 0
+    assert all(c["type"] == "Governing Law" for c in res["clauses"])
+    base = run_baseline(FakeLLM(), CONTRACT, workers=1)
+    assert base["n_final_invented"] > 0
+    assert set(config.CLAUSE_TYPES) >= {c["type"] for c in base["clauses"]}

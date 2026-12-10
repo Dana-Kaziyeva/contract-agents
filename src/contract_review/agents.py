@@ -1,0 +1,157 @@
+"""The four agents (Clause Finder, Risk Assessor, Verifier, Summarizer) and the single-agent
+baseline. Each agent is one focused prompt that returns structured JSON."""
+from typing import Dict, List
+
+from . import config
+from .llm import LLM
+
+TYPE_LIST = "\n".join(f"- {name}: {desc}" for name, desc in config.CLAUSE_TYPES.items())
+_CANON = {t.lower(): t for t in config.CLAUSE_TYPES}
+RISK_LEVELS = ("Low", "Medium", "High")
+
+FINDER_SYSTEM = f"""You are a careful legal contract analyst. You find clauses of specific types in contract text.
+
+Clause types to look for:
+{TYPE_LIST}
+
+Rules:
+- Copy each clause WORD FOR WORD from the text. Never paraphrase, shorten with "...", or invent text.
+- A quote should be the sentence(s) that express the clause, not a whole page.
+- Only report clauses that are actually present in the given text. If there are none, return an empty list.
+- Use the clause type names exactly as written above.
+
+Answer with JSON only: {{"clauses": [{{"type": "<clause type>", "quote": "<exact text>"}}]}}"""
+
+RISK_SYSTEM = """You are a legal risk analyst reviewing clauses for the party that has to sign this contract.
+Rate each clause Low, Medium or High risk and give a one-sentence reason that only uses facts stated in the clause.
+Answer with JSON only: {"ratings": [{"id": <number>, "risk": "Low|Medium|High", "reason": "<one sentence>"}]}"""
+
+VERIFIER_SYSTEM = """You are a strict fact checker for contract review results.
+For each item you get a claimed clause type, the quoted clause, a risk reason, and the surrounding contract text.
+- type_ok: true only if the quote really is a clause of the claimed type.
+- reason_ok: true only if the risk reason is supported by the quote and the surrounding text.
+Answer with JSON only: {"checks": [{"id": <number>, "type_ok": true|false, "reason_ok": true|false}]}"""
+
+SUMMARY_SYSTEM = """You summarize contract review findings for a non-lawyer.
+Use only the clauses provided. Do not add information.
+Answer with JSON only: {"summary": "<3-5 sentence summary>", "main_risks": ["<short risk>", "..."]}"""
+
+BASELINE_SYSTEM = f"""You are a careful legal contract analyst. Read the contract text, find clauses of the types below, and rate their risk.
+
+Clause types to look for:
+{TYPE_LIST}
+
+Rules:
+- Copy each clause WORD FOR WORD from the text. Never paraphrase or invent text.
+- Only report clauses that are present in the given text; otherwise return an empty list.
+- Use the clause type names exactly as written above.
+- Rate each clause Low, Medium or High risk and give a one-sentence reason.
+
+Answer with JSON only:
+{{"clauses": [{{"type": "<clause type>", "quote": "<exact text>", "risk": "Low|Medium|High", "reason": "<one sentence>"}}]}}"""
+
+
+def _items(obj, key: str) -> List[dict]:
+    if isinstance(obj, dict):
+        obj = obj.get(key, [])
+    return [x for x in obj if isinstance(x, dict)] if isinstance(obj, list) else []
+
+
+def _canon_type(value) -> str:
+    return _CANON.get(str(value).strip().lower(), "")
+
+
+def _risk(value) -> str:
+    v = str(value).strip().capitalize()
+    return v if v in RISK_LEVELS else "Medium"
+
+
+def _batches(items: List, size: int):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+# --- Agent 1 ------------------------------------------------------------------------------
+def clause_finder(llm: LLM, chunk_text: str) -> List[Dict[str, str]]:
+    out = llm.chat_json(FINDER_SYSTEM, f"Contract text:\n\"\"\"\n{chunk_text}\n\"\"\"")
+    found = []
+    for item in _items(out, "clauses"):
+        ctype, quote = _canon_type(item.get("type")), str(item.get("quote", "")).strip()
+        if ctype and quote and len(quote) <= config.MAX_QUOTE_CHARS:
+            found.append({"type": ctype, "quote": quote})
+    return found
+
+
+# --- Agent 2 ------------------------------------------------------------------------------
+def risk_assessor(llm: LLM, clauses: List[dict]) -> List[dict]:
+    """Adds `risk` and `reason` to each clause (in place) and returns the list."""
+    for batch in _batches(clauses, config.RISK_BATCH):
+        listing = "\n\n".join(f"[{i}] Type: {c['type']}\nClause: {c['text']}" for i, c in enumerate(batch))
+        out = llm.chat_json(RISK_SYSTEM, f"Clauses:\n{listing}")
+        ratings = {}
+        for r in _items(out, "ratings"):
+            try:
+                ratings[int(r.get("id"))] = r
+            except (TypeError, ValueError):
+                continue
+        for i, c in enumerate(batch):
+            r = ratings.get(i, {})
+            c["risk"] = _risk(r.get("risk"))
+            c["reason"] = str(r.get("reason", "")).strip()
+    return clauses
+
+
+# --- Agent 3 ------------------------------------------------------------------------------
+def verifier(llm: LLM, contract: str, clauses: List[dict]) -> List[dict]:
+    """LLM fact check. Drops clauses whose type is not supported; flags unsupported reasons.
+    Clauses need `start`/`end` so the surrounding contract text can be shown."""
+    kept: List[dict] = []
+    for batch in _batches(clauses, config.VERIFY_BATCH):
+        blocks = []
+        for i, c in enumerate(batch):
+            lo = max(0, c["start"] - config.VERIFY_CONTEXT)
+            hi = min(len(contract), c["end"] + config.VERIFY_CONTEXT)
+            blocks.append(f"[{i}] Claimed type: {c['type']}\nQuote: {c['text'][:config.MAX_QUOTE_CHARS]}\n"
+                          f"Risk reason: {c.get('reason', '')}\nSurrounding contract text: {contract[lo:hi]}")
+        out = llm.chat_json(VERIFIER_SYSTEM, "\n\n".join(blocks))
+        checks = {}
+        for r in _items(out, "checks"):
+            try:
+                checks[int(r.get("id"))] = r
+            except (TypeError, ValueError):
+                continue
+        for i, c in enumerate(batch):
+            r = checks.get(i)
+            if r is None:  # no verdict: keep (do not lose recall because of a formatting problem)
+                c["type_verified"], c["reason_verified"] = None, None
+                kept.append(c)
+                continue
+            if r.get("type_ok") is False:
+                continue
+            c["type_verified"] = True
+            c["reason_verified"] = r.get("reason_ok") is not False
+            kept.append(c)
+    return kept
+
+
+# --- Agent 4 ------------------------------------------------------------------------------
+def summarizer(llm: LLM, clauses: List[dict]) -> Dict[str, object]:
+    if not clauses:
+        return {"summary": "No key clauses of the selected types were found.", "main_risks": []}
+    listing = "\n".join(f"- {c['type']} (risk {c.get('risk', '?')}): {c['text'][:600]}" for c in clauses)
+    out = llm.chat_json(SUMMARY_SYSTEM, f"Verified clauses:\n{listing}")
+    risks = out.get("main_risks", []) if isinstance(out, dict) else []
+    return {"summary": str(out.get("summary", "")).strip() if isinstance(out, dict) else "",
+            "main_risks": [str(r) for r in risks] if isinstance(risks, list) else []}
+
+
+# --- Single-agent baseline ----------------------------------------------------------------
+def single_agent(llm: LLM, chunk_text: str) -> List[Dict[str, str]]:
+    out = llm.chat_json(BASELINE_SYSTEM, f"Contract text:\n\"\"\"\n{chunk_text}\n\"\"\"")
+    found = []
+    for item in _items(out, "clauses"):
+        ctype, quote = _canon_type(item.get("type")), str(item.get("quote", "")).strip()
+        if ctype and quote and len(quote) <= config.MAX_QUOTE_CHARS:
+            found.append({"type": ctype, "quote": quote, "risk": _risk(item.get("risk")),
+                          "reason": str(item.get("reason", "")).strip()})
+    return found
