@@ -162,6 +162,21 @@ def cmd_risk_sample(args) -> None:
     print(f"wrote {len(rows)} rows to {path}; fill in human_risk and agree, then compute agreement")
 
 
+def cmd_debug(args) -> None:
+    """Print the raw model answers of the Clause Finder and the single-agent prompt on the first chunks."""
+    from . import agents
+    from .data import chunk_text
+    llm = LLM()
+    contract = _get_split(args)[0]
+    print("contract:", contract["title"], "| gold counts:",
+          {t: len(g) for t, g in contract["gold"].items() if g})
+    for ch in chunk_text(contract["text"])[:args.chunks]:
+        user = f"Contract text:\n\"\"\"\n{ch.text}\n\"\"\""
+        for name, system in (("FINDER", agents.FINDER_SYSTEM), ("BASELINE", agents.BASELINE_SYSTEM)):
+            print(f"\n===== {name} | chunk {ch.start}-{ch.end} =====")
+            print(llm.chat(system, user)[:1500])
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -185,6 +200,11 @@ def main() -> None:
     p_score = sub.add_parser("score", help="compute metrics, summary.md and plots")
     common(p_score)
     p_score.set_defaults(fn=cmd_score)
+
+    p_dbg = sub.add_parser("debug", help="show raw model answers for the first chunks")
+    common(p_dbg)
+    p_dbg.add_argument("--chunks", type=int, default=3)
+    p_dbg.set_defaults(fn=cmd_debug)
 
     p_risk = sub.add_parser("risk-sample", help="export clauses for manual risk review")
     p_risk.add_argument("--out", default="results")
