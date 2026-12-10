@@ -9,18 +9,22 @@ TYPE_LIST = "\n".join(f"- {name}: {desc}" for name, desc in config.CLAUSE_TYPES.
 _CANON = {t.lower(): t for t in config.CLAUSE_TYPES}
 RISK_LEVELS = ("Low", "Medium", "High")
 
-FINDER_SYSTEM = f"""You are a careful legal contract analyst. You find clauses of specific types in contract text.
+FINDER_SYSTEM = f"""You are a thorough legal contract analyst. Read the contract text carefully and extract EVERY clause that matches any of the 10 types below.
 
 Clause types to look for:
 {TYPE_LIST}
 
 Rules:
-- Copy each clause WORD FOR WORD from the text. Never paraphrase, shorten with "...", or invent text.
-- A quote should be the sentence(s) that express the clause, not a whole page.
-- Only report clauses that are actually present in the given text. If there are none, return an empty list.
+- Check each of the 10 clause types against the text before answering.
+- Copy each matching clause WORD FOR WORD from the text. Never paraphrase, shorten with "...", or invent text.
+- A quote should be the exact sentence(s) that express the clause.
 - Use the clause type names exactly as written above.
+- Only return {{"clauses": []}} if none of the 10 clause types appear anywhere in the text.
 
-Answer with JSON only: {{"clauses": [{{"type": "<clause type>", "quote": "<exact text>"}}]}}"""
+Example output format:
+{{"clauses": [{{"type": "Governing Law", "quote": "This Agreement shall be governed by the laws of the State of Delaware."}}]}}
+
+Answer with JSON only:"""
 
 RISK_SYSTEM = """You are a legal risk analyst reviewing clauses for the party that has to sign this contract.
 Rate each clause Low, Medium or High risk and give a one-sentence reason that only uses facts stated in the clause.
