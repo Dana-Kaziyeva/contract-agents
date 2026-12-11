@@ -31,10 +31,11 @@ RISK_SYSTEM = """You are a legal risk analyst reviewing clauses for the party th
 Rate each clause Low, Medium or High risk and give a one-sentence reason that only uses facts stated in the clause.
 Answer with JSON only: {"ratings": [{"id": <number>, "risk": "Low|Medium|High", "reason": "<one sentence>"}]}"""
 
-VERIFIER_SYSTEM = """You are a strict fact checker for contract review results.
+VERIFIER_SYSTEM = """You are a fact checker for contract review results. Be lenient: only remove clear mistakes.
 For each item you get a claimed clause type, the quoted clause, a risk reason, and the surrounding contract text.
-- type_ok: true only if the quote really is a clause of the claimed type.
-- reason_ok: true only if the risk reason is supported by the quote and the surrounding text.
+- type_ok: true if the quote is reasonably an example of the claimed type, even if it is only part of the clause, or mixed with other text. Answer false only if the quote clearly has nothing to do with the claimed type.
+- reason_ok: true if the risk reason is consistent with the quote and the surrounding text. Answer false only if it states something the text contradicts or does not mention at all.
+When you are unsure, answer true.
 Answer with JSON only: {"checks": [{"id": <number>, "type_ok": true|false, "reason_ok": true|false}]}"""
 
 SUMMARY_SYSTEM = """You summarize contract review findings for a non-lawyer.

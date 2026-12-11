@@ -19,7 +19,7 @@ from typing import Dict, List
 from . import config
 from .data import load_cuad, split_contracts
 from .llm import LLM
-from .metrics import score_system
+from .metrics import contract_counts, prf, score_system
 from .pipeline import RUNNERS, SYSTEMS
 
 
@@ -185,6 +185,46 @@ def cmd_review(args) -> None:
     print(report)
 
 
+def cmd_funnel(args) -> None:
+    """Where is recall lost? Compares what the first agent found (raw quotes) with the final report."""
+    out = Path(args.out)
+    contracts = _get_split(args)
+    gold = {c["title"]: c["gold"] for c in contracts}
+    keys = ("n_pred", "n_pred_ok", "n_gold", "n_gold_ok")
+    rows = []
+    per_type: Dict[str, Dict[str, Dict[str, int]]] = {}
+    for system in SYSTEMS:
+        results = _load_results(out, system, list(gold))
+        for stage in ("first agent (raw quotes)", "final report"):
+            tot = {k: 0 for k in keys}
+            for res in results:
+                clauses = ([{"type": r["type"], "text": r["quote"]} for r in res["raw_quotes"]]
+                           if stage.startswith("first") else res["clauses"])
+                for ctype, c in contract_counts(clauses, gold[res["title"]]).items():
+                    for k in keys:
+                        tot[k] += c[k]
+                    agg = per_type.setdefault(system, {}).setdefault(stage, {}).setdefault(ctype, 0)
+                    per_type[system][stage][ctype] = agg + c["n_gold_ok"]
+            if results:
+                m = prf(**tot)
+                rows.append((system, stage, len(results), m))
+    lines = ["| System | Stage | Contracts | Predictions | Precision | Recall | F1 |", "|---|---|---|---|---|---|---|"]
+    for system, stage, n, m in rows:
+        lines.append(f"| {system} | {stage} | {n} | {m['n_pred']} | {_fmt(m['precision'])} | "
+                     f"{_fmt(m['recall'])} | {_fmt(m['f1'])} |")
+    n_gold_by_type = {t: sum(len(g[t]) for g in gold.values()) for t in config.CLAUSE_TYPES}
+    if "multiagent" in per_type:
+        lines += ["", "Recall per clause type (multi-agent): gold clauses matched by the first agent vs the final report", "",
+                  "| Clause type | gold | first agent | final report |", "|---|---|---|---|"]
+        for t in config.CLAUSE_TYPES:
+            g = max(n_gold_by_type[t], 1)
+            a = per_type["multiagent"]["first agent (raw quotes)"].get(t, 0) / g
+            b = per_type["multiagent"]["final report"].get(t, 0) / g
+            lines.append(f"| {t} | {n_gold_by_type[t]} | {_fmt(a)} | {_fmt(b)} |")
+    print("
+".join(lines))
+
+
 def cmd_debug(args) -> None:
     """Print the raw model answers of the Clause Finder and the single-agent prompt on the first chunks."""
     from . import agents
@@ -207,7 +247,7 @@ def main() -> None:
     def common(p):
         p.add_argument("--data", default="data/CUAD_v1/CUAD_v1.json")
         p.add_argument("--out", default="results")
-        p.add_argument("--split", choices=["dev", "test"], default="test")
+        p.add_argument("--split", choices=["dev", "test", "tune"], default="test")
         p.add_argument("--n-dev", type=int, default=config.N_DEV)
         p.add_argument("--n-test", type=int, default=config.N_TEST)
         p.add_argument("--seed", type=int, default=config.SEED)
@@ -230,6 +270,10 @@ def main() -> None:
     p_rev.add_argument("--n", type=int, default=5, help="how many saved results to render")
     p_rev.add_argument("--out", default="reports")
     p_rev.set_defaults(fn=cmd_review)
+
+    p_fun = sub.add_parser("funnel", help="where is recall lost: first agent vs final report")
+    common(p_fun)
+    p_fun.set_defaults(fn=cmd_funnel)
 
     p_dbg = sub.add_parser("debug", help="show raw model answers for the first chunks")
     common(p_dbg)

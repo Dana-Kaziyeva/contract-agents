@@ -30,6 +30,7 @@ JACCARD_THRESHOLD = 0.5  # same match rule as the CUAD paper
 SEED = 42
 N_DEV = 10
 N_TEST = 100
+N_TUNE = 30   # extra contracts (outside dev and test) used to tune prompts without touching test
 
 # ~10 CUAD categories used in this project (names as in CUAD_v1.json) with short descriptions
 CLAUSE_TYPES = {

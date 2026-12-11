@@ -40,13 +40,15 @@ def load_cuad(path: str, types: Optional[List[str]] = None) -> List[dict]:
 
 
 def split_contracts(contracts: List[dict], n_dev: int = config.N_DEV, n_test: int = config.N_TEST,
-                    seed: int = config.SEED, max_chars: Optional[int] = None) -> Dict[str, List[dict]]:
+                    seed: int = config.SEED, max_chars: Optional[int] = None,
+                    n_tune: int = config.N_TUNE) -> Dict[str, List[dict]]:
     """Seeded, reproducible dev/test split. `max_chars` skips very long contracts (compute budget)."""
     pool = sorted(contracts, key=lambda c: c["title"])
     if max_chars:
         pool = [c for c in pool if len(c["text"]) <= max_chars]
     random.Random(seed).shuffle(pool)
-    return {"dev": pool[:n_dev], "test": pool[n_dev:n_dev + n_test]}
+    return {"dev": pool[:n_dev], "test": pool[n_dev:n_dev + n_test],
+            "tune": pool[n_dev + n_test:n_dev + n_test + n_tune]}
 
 
 def chunk_text(text: str, size: int = config.CHUNK_CHARS, overlap: int = config.CHUNK_OVERLAP) -> List[Chunk]:

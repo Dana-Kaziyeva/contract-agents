@@ -66,7 +66,8 @@ def _overlap(a: dict, b: dict) -> float:
 
 
 def merge_clauses(clauses: List[dict]) -> List[dict]:
-    """Merge duplicates found in overlapping chunks: same type and >=50% span overlap."""
+    """Merge duplicates found in overlapping chunks: same type and >=50% span overlap.
+    The longer of two overlapping spans is kept (a union could grow past the annotated clause)."""
     by_type: Dict[str, List[dict]] = {}
     for c in clauses:
         by_type.setdefault(c["type"], []).append(c)
@@ -76,7 +77,8 @@ def merge_clauses(clauses: List[dict]) -> List[dict]:
         cur: Optional[dict] = None
         for c in items:
             if cur is not None and _overlap(cur, c) >= 0.5:
-                cur["end"] = max(cur["end"], c["end"])
+                if c["end"] - c["start"] > cur["end"] - cur["start"]:  # keep the longer span, never the union
+                    cur = dict(c)
             else:
                 if cur is not None:
                     merged.append(cur)

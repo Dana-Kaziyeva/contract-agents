@@ -44,7 +44,7 @@ def test_merge_clauses_overlapping_same_type():
     merged = merge_clauses([a, b, c])
     assert len(merged) == 2
     gl = [m for m in merged if m["type"] == "Governing Law"][0]
-    assert (gl["start"], gl["end"]) == (0, 160)
+    assert (gl["start"], gl["end"]) == (50, 160)  # the longer span is kept, not the union
 
 
 def test_metrics_perfect_and_invented_predictions():
