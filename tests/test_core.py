@@ -128,3 +128,9 @@ def test_parallel_batches_keep_order():
     agents.risk_assessor(L(), clauses, workers=4)
     kept = agents.verifier(L(), "x" * 400, clauses, workers=4)
     assert [c["text"] for c in kept] == [f"clause {i}" for i in range(30)]
+
+
+def test_all_modules_import():
+    import importlib
+    for name in ("agents", "config", "data", "evaluate", "llm", "metrics", "pipeline", "report", "verify"):
+        importlib.import_module(f"contract_review.{name}")

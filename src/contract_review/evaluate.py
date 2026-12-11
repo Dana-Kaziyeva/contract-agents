@@ -221,8 +221,7 @@ def cmd_funnel(args) -> None:
             a = per_type["multiagent"]["first agent (raw quotes)"].get(t, 0) / g
             b = per_type["multiagent"]["final report"].get(t, 0) / g
             lines.append(f"| {t} | {n_gold_by_type[t]} | {_fmt(a)} | {_fmt(b)} |")
-    print("
-".join(lines))
+    print("\n".join(lines))
 
 
 def cmd_debug(args) -> None:
