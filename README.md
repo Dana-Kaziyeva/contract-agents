@@ -21,6 +21,12 @@ demo/app.py                 Gradio demo
 tests/test_core.py          unit tests (no LLM needed)
 ```
 
+## Product: contract review report
+`python -m contract_review.evaluate review --file contract.txt` runs the four agents and writes a short
+report (`reports/<name>.md` and `.json`): summary, main risks, and every key clause with its risk rating and
+exact contract text. `--from-results results` renders reports from saved multi-agent results without any LLM.
+The single-agent baseline and the ablation exist only to evaluate the product, as planned in the proposal.
+
 ## Metrics
 - Clause finding: precision / recall / F1, match = word Jaccard >= 0.5 (CUAD paper rule), micro-averaged and per type.
 - Invented-text rate: share of quotes not found in the contract. `raw` = what the first agent produced,
@@ -48,6 +54,11 @@ python -m contract_review.evaluate score --data data/CUAD_v1/CUAD_v1.json --spli
 python demo/app.py
 ```
 Data: download `CUAD_v1.zip` (CC BY 4.0, https://zenodo.org/records/4595826) into `data/` (git-ignored).
+
+## Scoring without a GPU
+All LLM responses are cached on disk (`results/llm_cache`, in Drive on Colab). With that folder copied to a local
+machine, `run` and `score` replay everything from the cache without a model server, as long as prompts, model
+name and settings are unchanged. New or changed prompts need a GPU (CPU-only inference of a 7B model is far too slow).
 
 ## Notes
 - Prompts were meant to be tuned on the `dev` split only; the `test` split is seeded and fixed.

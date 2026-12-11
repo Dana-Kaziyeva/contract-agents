@@ -81,8 +81,8 @@ def run_multiagent(llm: LLM, text: str, workers: int = config.WORKERS) -> dict:
         c["text"] = text[c["start"]:c["end"]]
 
     # 2) Risk Assessor   3) Verifier   4) Summarizer
-    agents.risk_assessor(llm, clauses)
-    clauses = agents.verifier(llm, text, clauses)
+    agents.risk_assessor(llm, clauses, workers)
+    clauses = agents.verifier(llm, text, clauses, workers)
     report = agents.summarizer(llm, clauses)
     return _finish("multiagent", clauses, raw, index, llm, before, t0, len(chunks), report)
 
@@ -111,7 +111,7 @@ def run_ablation(llm: LLM, text: str, workers: int = config.WORKERS) -> dict:
     index = ContractIndex(text)
     chunks, raw, clauses = _baseline_clauses(llm, text, index, workers)
     checked = [c for c in clauses if "start" in c]            # code check drops invented quotes
-    clauses = agents.verifier(llm, text, checked)             # LLM check
+    clauses = agents.verifier(llm, text, checked, workers)             # LLM check
     return _finish("ablation", clauses, raw, index, llm, before, t0, len(chunks))
 
 

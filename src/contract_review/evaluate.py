@@ -162,6 +162,29 @@ def cmd_risk_sample(args) -> None:
     print(f"wrote {len(rows)} rows to {path}; fill in human_risk and agree, then compute agreement")
 
 
+def cmd_review(args) -> None:
+    """The product: review one contract (.txt) and write a short report (Markdown + JSON),
+    or render reports for already computed multi-agent results with --from-results."""
+    from .pipeline import run_multiagent
+    from .report import render_markdown
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if args.from_results:
+        paths = sorted((Path(args.from_results) / "multiagent").glob("*.json"))[:args.n]
+        for p in paths:
+            res = json.loads(p.read_text(encoding="utf-8"))
+            (out / (p.stem + ".md")).write_text(render_markdown(res["title"], res), encoding="utf-8")
+        print(f"wrote {len(paths)} reports to {out}")
+        return
+    path = Path(args.file)
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    res = run_multiagent(LLM(), text)
+    (out / (path.stem + ".json")).write_text(json.dumps(res, indent=1), encoding="utf-8")
+    report = render_markdown(path.stem, res)
+    (out / (path.stem + ".md")).write_text(report, encoding="utf-8")
+    print(report)
+
+
 def cmd_debug(args) -> None:
     """Print the raw model answers of the Clause Finder and the single-agent prompt on the first chunks."""
     from . import agents
@@ -200,6 +223,13 @@ def main() -> None:
     p_score = sub.add_parser("score", help="compute metrics, summary.md and plots")
     common(p_score)
     p_score.set_defaults(fn=cmd_score)
+
+    p_rev = sub.add_parser("review", help="review one contract and write a short report")
+    p_rev.add_argument("--file", help="contract as a .txt file")
+    p_rev.add_argument("--from-results", help="results folder: render reports from saved multi-agent results")
+    p_rev.add_argument("--n", type=int, default=5, help="how many saved results to render")
+    p_rev.add_argument("--out", default="reports")
+    p_rev.set_defaults(fn=cmd_review)
 
     p_dbg = sub.add_parser("debug", help="show raw model answers for the first chunks")
     common(p_dbg)

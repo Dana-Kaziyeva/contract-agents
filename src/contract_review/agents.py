@@ -1,5 +1,6 @@
 """The four agents (Clause Finder, Risk Assessor, Verifier, Summarizer) and the single-agent
 baseline. Each agent is one focused prompt that returns structured JSON."""
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List
 
 from . import config
@@ -70,6 +71,14 @@ def _risk(value) -> str:
     return v if v in RISK_LEVELS else "Medium"
 
 
+def _pmap(fn, items: List, workers: int) -> List:
+    """Ordered parallel map (LLM calls are I/O bound; the server batches concurrent requests)."""
+    if workers <= 1 or len(items) <= 1:
+        return [fn(x) for x in items]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(fn, items))
+
+
 def _batches(items: List, size: int):
     for i in range(0, len(items), size):
         yield items[i:i + size]
@@ -87,55 +96,63 @@ def clause_finder(llm: LLM, chunk_text: str) -> List[Dict[str, str]]:
 
 
 # --- Agent 2 ------------------------------------------------------------------------------
-def risk_assessor(llm: LLM, clauses: List[dict]) -> List[dict]:
+def _rate_batch(llm: LLM, batch: List[dict]) -> None:
+    listing = "\n\n".join(f"[{i}] Type: {c['type']}\nClause: {c['text']}" for i, c in enumerate(batch))
+    out = llm.chat_json(RISK_SYSTEM, f"Clauses:\n{listing}")
+    ratings = {}
+    for r in _items(out, "ratings"):
+        try:
+            ratings[int(r.get("id"))] = r
+        except (TypeError, ValueError):
+            continue
+    for i, c in enumerate(batch):
+        r = ratings.get(i, {})
+        c["risk"] = _risk(r.get("risk"))
+        c["reason"] = str(r.get("reason", "")).strip()
+
+
+def risk_assessor(llm: LLM, clauses: List[dict], workers: int = config.WORKERS) -> List[dict]:
     """Adds `risk` and `reason` to each clause (in place) and returns the list."""
-    for batch in _batches(clauses, config.RISK_BATCH):
-        listing = "\n\n".join(f"[{i}] Type: {c['type']}\nClause: {c['text']}" for i, c in enumerate(batch))
-        out = llm.chat_json(RISK_SYSTEM, f"Clauses:\n{listing}")
-        ratings = {}
-        for r in _items(out, "ratings"):
-            try:
-                ratings[int(r.get("id"))] = r
-            except (TypeError, ValueError):
-                continue
-        for i, c in enumerate(batch):
-            r = ratings.get(i, {})
-            c["risk"] = _risk(r.get("risk"))
-            c["reason"] = str(r.get("reason", "")).strip()
+    _pmap(lambda batch: _rate_batch(llm, batch), list(_batches(clauses, config.RISK_BATCH)), workers)
     return clauses
 
 
 # --- Agent 3 ------------------------------------------------------------------------------
-def verifier(llm: LLM, contract: str, clauses: List[dict]) -> List[dict]:
+def _verify_batch(llm: LLM, contract: str, batch: List[dict]) -> List[dict]:
+    blocks = []
+    for i, c in enumerate(batch):
+        lo = max(0, c["start"] - config.VERIFY_CONTEXT)
+        hi = min(len(contract), c["end"] + config.VERIFY_CONTEXT)
+        blocks.append(f"[{i}] Claimed type: {c['type']}\nQuote: {c['text'][:config.MAX_QUOTE_CHARS]}\n"
+                      f"Risk reason: {c.get('reason', '')}\nSurrounding contract text: {contract[lo:hi]}")
+    out = llm.chat_json(VERIFIER_SYSTEM, "\n\n".join(blocks))
+    checks = {}
+    for r in _items(out, "checks"):
+        try:
+            checks[int(r.get("id"))] = r
+        except (TypeError, ValueError):
+            continue
+    kept = []
+    for i, c in enumerate(batch):
+        r = checks.get(i)
+        if r is None:  # no verdict: keep (do not lose recall because of a formatting problem)
+            c["type_verified"], c["reason_verified"] = None, None
+            kept.append(c)
+            continue
+        if r.get("type_ok") is False:
+            continue
+        c["type_verified"] = True
+        c["reason_verified"] = r.get("reason_ok") is not False
+        kept.append(c)
+    return kept
+
+
+def verifier(llm: LLM, contract: str, clauses: List[dict], workers: int = config.WORKERS) -> List[dict]:
     """LLM fact check. Drops clauses whose type is not supported; flags unsupported reasons.
     Clauses need `start`/`end` so the surrounding contract text can be shown."""
-    kept: List[dict] = []
-    for batch in _batches(clauses, config.VERIFY_BATCH):
-        blocks = []
-        for i, c in enumerate(batch):
-            lo = max(0, c["start"] - config.VERIFY_CONTEXT)
-            hi = min(len(contract), c["end"] + config.VERIFY_CONTEXT)
-            blocks.append(f"[{i}] Claimed type: {c['type']}\nQuote: {c['text'][:config.MAX_QUOTE_CHARS]}\n"
-                          f"Risk reason: {c.get('reason', '')}\nSurrounding contract text: {contract[lo:hi]}")
-        out = llm.chat_json(VERIFIER_SYSTEM, "\n\n".join(blocks))
-        checks = {}
-        for r in _items(out, "checks"):
-            try:
-                checks[int(r.get("id"))] = r
-            except (TypeError, ValueError):
-                continue
-        for i, c in enumerate(batch):
-            r = checks.get(i)
-            if r is None:  # no verdict: keep (do not lose recall because of a formatting problem)
-                c["type_verified"], c["reason_verified"] = None, None
-                kept.append(c)
-                continue
-            if r.get("type_ok") is False:
-                continue
-            c["type_verified"] = True
-            c["reason_verified"] = r.get("reason_ok") is not False
-            kept.append(c)
-    return kept
+    batches = list(_batches(clauses, config.VERIFY_BATCH))
+    kept_per_batch = _pmap(lambda batch: _verify_batch(llm, contract, batch), batches, workers)
+    return [c for kept in kept_per_batch for c in kept]
 
 
 # --- Agent 4 ------------------------------------------------------------------------------

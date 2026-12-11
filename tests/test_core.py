@@ -96,3 +96,35 @@ def test_pipeline_with_fake_llm():
     base = run_baseline(FakeLLM(), CONTRACT, workers=1)
     assert base["n_final_invented"] > 0
     assert set(config.CLAUSE_TYPES) >= {c["type"] for c in base["clauses"]}
+
+
+def test_report_renders_clauses_and_summary():
+    from contract_review.report import render_markdown
+    res = {"summary": "Short summary.", "main_risks": ["Auto-renewal"],
+           "clauses": [{"type": "Renewal Term", "text": "The term renews automatically.", "start": 5, "end": 35,
+                        "risk": "High", "reason": "Auto-renews", "reason_verified": True},
+                       {"type": "Governing Law", "text": "New York law governs.", "start": 40, "end": 61,
+                        "risk": "Low", "reason": "Standard", "reason_verified": False}],
+           "usage": {"calls": 3, "prompt_tokens": 10, "completion_tokens": 5}, "wall_seconds": 2}
+    md = render_markdown("demo", res)
+    assert md.index("Renewal Term") < md.index("Governing Law")  # high risk first
+    assert "Short summary." in md and "> The term renews automatically." in md
+    assert "not confirmed" in md
+
+
+def test_parallel_batches_keep_order():
+    from contract_review import agents
+
+    class L:
+        def chat_json(self, system, user):
+            if "fact checker" in system:
+                n = user.count("Claimed type:")
+                return {"checks": [{"id": i, "type_ok": True, "reason_ok": True} for i in range(n)]}
+            n = user.count("Type:")
+            return {"ratings": [{"id": i, "risk": "Low", "reason": "r"} for i in range(n)]}
+
+    clauses = [{"type": "Governing Law", "text": f"clause {i}", "start": i * 10, "end": i * 10 + 5}
+               for i in range(30)]
+    agents.risk_assessor(L(), clauses, workers=4)
+    kept = agents.verifier(L(), "x" * 400, clauses, workers=4)
+    assert [c["text"] for c in kept] == [f"clause {i}" for i in range(30)]
