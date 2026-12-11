@@ -106,7 +106,10 @@ class LLM:
             except (requests.RequestException, KeyError, ValueError) as err:
                 last_error = err
                 time.sleep(2 ** attempt)
-        raise RuntimeError(f"LLM request failed after 3 attempts: {last_error}")
+        raise RuntimeError(
+            f"LLM request failed after 3 attempts: {last_error}\n"
+            f"Is the model server running at {self.api_base}? On Colab, rerun the 'start the AI model' cell "
+            f"and wait for 'server ready' (the GPU runtime may have been reset).")
 
     def chat_json(self, system: str, user: str) -> Any:
         """Call the model and parse the answer as JSON ({} if it cannot be parsed)."""
