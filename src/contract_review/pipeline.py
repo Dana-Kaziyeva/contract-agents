@@ -71,7 +71,8 @@ def run_multiagent(llm: LLM, text: str, workers: int = config.WORKERS) -> dict:
     chunks = chunk_text(text)
 
     # 1) Clause Finder on every overlapping chunk
-    found = _flatten(_map(lambda ch: agents.clause_finder(llm, ch.text), chunks, workers))
+    jobs = [(ch, group) for ch in chunks for group in config.finder_groups()]
+    found = _flatten(_map(lambda job: agents.clause_finder(llm, job[0].text, job[1]), jobs, workers))
     raw = _locate_all(found, index)
 
     # code check (invented quotes dropped) + merge duplicates from overlapping chunks

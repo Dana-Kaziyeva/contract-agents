@@ -86,8 +86,16 @@ def _batches(items: List, size: int):
 
 
 # --- Agent 1 ------------------------------------------------------------------------------
-def clause_finder(llm: LLM, chunk_text: str) -> List[Dict[str, str]]:
-    out = llm.chat_json(FINDER_SYSTEM, f"Contract text:\n\"\"\"\n{chunk_text}\n\"\"\"")
+def _finder_prompt(types) -> str:
+    if not types or len(types) == len(config.CLAUSE_TYPES):
+        return FINDER_SYSTEM
+    sub = "\n".join(f"- {name}: {config.CLAUSE_TYPES[name]}" for name in types)
+    return FINDER_SYSTEM.replace(TYPE_LIST, sub).replace("10 ", f"{len(types)} ")
+
+
+def clause_finder(llm: LLM, chunk_text: str, types=None) -> List[Dict[str, str]]:
+    """Find clauses in one chunk. `types` restricts the prompt to a subset of clause types."""
+    out = llm.chat_json(_finder_prompt(types), f"Contract text:\n\"\"\"\n{chunk_text}\n\"\"\"")
     found = []
     for item in _items(out, "clauses"):
         ctype, quote = _canon_type(item.get("type")), str(item.get("quote", "")).strip()

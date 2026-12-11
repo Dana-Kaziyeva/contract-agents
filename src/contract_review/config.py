@@ -17,6 +17,10 @@ CACHE_DIR = os.environ.get("LLM_CACHE_DIR", "results/llm_cache")
 CHUNK_CHARS = int(os.environ.get("CHUNK_CHARS", "9000"))
 CHUNK_OVERLAP = int(os.environ.get("CHUNK_OVERLAP", "1200"))
 
+# Clause Finder: number of prompts per chunk; the clause types are split between them (1 = a single prompt).
+# More groups (e.g. 2) usually find more clauses with a small model, at the price of more LLM calls.
+FINDER_GROUPS = int(os.environ.get("FINDER_GROUPS", "1"))
+
 # --- Verification --------------------------------------------------------------------------
 FUZZY_CUTOFF = 90        # rapidfuzz partial-ratio needed to accept a near-verbatim quote
 MIN_QUOTE_CHARS = 15     # shorter "quotes" are ignored
@@ -45,3 +49,10 @@ CLAUSE_TYPES = {
     "Change Of Control": "Rights, consent or termination triggered by a merger, acquisition or change of control.",
     "Audit Rights": "A party may audit or inspect the other party's books and records.",
 }
+
+
+def finder_groups():
+    """Clause type names split into FINDER_GROUPS interleaved groups."""
+    names = list(CLAUSE_TYPES)
+    n = max(1, min(FINDER_GROUPS, len(names)))
+    return [names[i::n] for i in range(n)]

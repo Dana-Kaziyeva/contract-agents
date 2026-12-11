@@ -134,3 +134,18 @@ def test_all_modules_import():
     import importlib
     for name in ("agents", "config", "data", "evaluate", "llm", "metrics", "pipeline", "report", "verify"):
         importlib.import_module(f"contract_review.{name}")
+
+
+def test_finder_groups_split_all_types_once():
+    from contract_review import agents
+    old = config.FINDER_GROUPS
+    try:
+        config.FINDER_GROUPS = 2
+        groups = config.finder_groups()
+        assert sorted(sum(groups, [])) == sorted(config.CLAUSE_TYPES)
+        prompt = agents._finder_prompt(groups[0])
+        assert "5 types" in prompt and groups[1][0] not in prompt
+        config.FINDER_GROUPS = 1
+        assert agents._finder_prompt(None) is agents.FINDER_SYSTEM
+    finally:
+        config.FINDER_GROUPS = old
