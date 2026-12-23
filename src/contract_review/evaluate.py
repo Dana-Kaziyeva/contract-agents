@@ -3,6 +3,7 @@
   python -m contract_review.evaluate run   --data data/CUAD_v1/CUAD_v1.json --systems baseline multiagent ablation
   python -m contract_review.evaluate score --data data/CUAD_v1/CUAD_v1.json
   python -m contract_review.evaluate risk-sample --n 30
+  python -m contract_review.evaluate revise --review reports/x.json --notes "We changed ..."
 
 `run` checkpoints one JSON file per contract and system, so it can be stopped and resumed,
 and several teammates can split the work by running different systems or --offset/--limit slices
@@ -185,6 +186,24 @@ def cmd_review(args) -> None:
     print(report)
 
 
+def cmd_revise(args) -> None:
+    from .report import render_markdown
+    from .revision import base_stem, revise
+    review_path = Path(args.review)
+    review = json.loads(review_path.read_text(encoding="utf-8"))
+    notes = Path(args.notes_file).read_text(encoding="utf-8") if args.notes_file else (args.notes or "")
+    if not notes.strip():
+        raise SystemExit("Give the lawyer's notes with --notes or --notes-file.")
+    res = revise(LLM(), review, notes)
+    out = Path(args.out) if args.out else review_path.parent
+    out.mkdir(parents=True, exist_ok=True)
+    stem = f"{base_stem(review_path.stem)}_v{res['version']}"
+    (out / (stem + ".json")).write_text(json.dumps(res, indent=1), encoding="utf-8")
+    report = render_markdown(base_stem(review_path.stem), res)
+    (out / (stem + ".md")).write_text(report, encoding="utf-8")
+    print(report)
+
+
 def cmd_funnel(args) -> None:
     """Where is recall lost? Compares what the first agent found (raw quotes) with the final report."""
     out = Path(args.out)
@@ -269,6 +288,13 @@ def main() -> None:
     p_rev.add_argument("--n", type=int, default=5, help="how many saved results to render")
     p_rev.add_argument("--out", default="reports")
     p_rev.set_defaults(fn=cmd_review)
+
+    p_revise = sub.add_parser("revise", help="update a review with the lawyer's notes (agent 5)")
+    p_revise.add_argument("--review", required=True, help="review JSON written by the review command")
+    p_revise.add_argument("--notes", help="the lawyer's notes as text")
+    p_revise.add_argument("--notes-file", help="the lawyer's notes as a .txt file")
+    p_revise.add_argument("--out", default=None, help="folder for the new report (default: next to the review)")
+    p_revise.set_defaults(fn=cmd_revise)
 
     p_fun = sub.add_parser("funnel", help="where is recall lost: first agent vs final report")
     common(p_fun)
