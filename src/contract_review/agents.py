@@ -42,6 +42,11 @@ SUMMARY_SYSTEM = """You summarize contract review findings for a non-lawyer.
 Use only the clauses provided. Do not add information.
 Answer with JSON only: {"summary": "<3-5 sentence summary>", "main_risks": ["<short risk>", "..."]}"""
 
+REVISED_SUMMARY_SYSTEM = """You summarize an updated contract review for a non-lawyer.
+A lawyer changed the contract. Start with what changed and how it moved the risk, then describe the contract as it is now.
+Use only the clauses and changes provided. Do not add information.
+Answer with JSON only: {"summary": "<3-5 sentence summary>", "main_risks": ["<short risk>", "..."]}"""
+
 BASELINE_SYSTEM = f"""You are a careful legal contract analyst. Read the contract text, find clauses of the types below, and rate their risk.
 
 Clause types to look for:
@@ -165,11 +170,17 @@ def verifier(llm: LLM, contract: str, clauses: List[dict], workers: int = config
 
 
 # --- Agent 4 ------------------------------------------------------------------------------
-def summarizer(llm: LLM, clauses: List[dict]) -> Dict[str, object]:
+def summarizer(llm: LLM, clauses: List[dict], changes: List[dict] = None) -> Dict[str, object]:
     if not clauses:
         return {"summary": "No key clauses of the selected types were found.", "main_risks": []}
     listing = "\n".join(f"- {c['type']} (risk {c.get('risk', '?')}): {c['text'][:600]}" for c in clauses)
-    out = llm.chat_json(SUMMARY_SYSTEM, f"Verified clauses:\n{listing}")
+    if changes:
+        edits = "\n".join(f"- {ch['action']} {ch['type']}: risk {ch.get('old_risk') or 'none'} -> "
+                          f"{ch.get('new_risk') or 'none'}. {ch.get('note', '')}" for ch in changes)
+        out = llm.chat_json(REVISED_SUMMARY_SYSTEM,
+                            f"Clauses after the lawyer's changes:\n{listing}\n\nChanges made by the lawyer:\n{edits}")
+    else:
+        out = llm.chat_json(SUMMARY_SYSTEM, f"Verified clauses:\n{listing}")
     risks = out.get("main_risks", []) if isinstance(out, dict) else []
     return {"summary": str(out.get("summary", "")).strip() if isinstance(out, dict) else "",
             "main_risks": [str(r) for r in risks] if isinstance(risks, list) else []}
