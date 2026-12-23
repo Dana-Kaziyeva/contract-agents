@@ -132,7 +132,7 @@ def test_parallel_batches_keep_order():
 
 def test_all_modules_import():
     import importlib
-    for name in ("agents", "config", "data", "evaluate", "llm", "metrics", "pipeline", "report", "verify"):
+    for name in ("agents", "config", "data", "evaluate", "llm", "metrics", "pipeline", "report", "revision", "verify"):
         importlib.import_module(f"contract_review.{name}")
 
 
@@ -149,3 +149,63 @@ def test_finder_groups_split_all_types_once():
         assert agents._finder_prompt(None) is agents.FINDER_SYSTEM
     finally:
         config.FINDER_GROUPS = old
+
+
+def test_revision_agent_modify_remove_add_and_rerate():
+    from contract_review.report import render_markdown
+    from contract_review.revision import base_stem, revise
+
+    class L:
+        def __init__(self):
+            self.n = 0
+            self.prompts = []
+
+        def snapshot(self):
+            return {"calls": self.n, "cache_hits": 0, "prompt_tokens": 0, "completion_tokens": 0,
+                    "llm_seconds": 0.0}
+
+        def usage_since(self, before):
+            now = self.snapshot()
+            return {k: now[k] - before[k] for k in now}
+
+        def chat_json(self, system, user):
+            self.n += 1
+            self.prompts.append(system)
+            if "updated contract review" in system:
+                return {"summary": "Now Kazakhstan law.", "main_risks": ["none"]}
+            if "You update a contract review" in system:
+                return {"changes": [
+                    {"action": "modify", "id": 0, "type": "Governing Law",
+                     "text": "This Agreement is governed by the laws of the Republic of Kazakhstan.",
+                     "note": "Kazakhstan law"},
+                    {"action": "remove", "id": 1, "note": "jury waiver deleted"},
+                    {"action": "add", "type": "cap on liability", "text": "Liability is capped at fees paid.",
+                     "note": "new cap"},
+                    {"action": "modify", "id": 99, "text": "bad id"},
+                    {"action": "remove", "id": 0}]}
+            if "risk analyst" in system:
+                n = user.count("Type:")
+                return {"ratings": [{"id": i, "risk": "Low", "reason": "r"} for i in range(n)]}
+            raise AssertionError(system)
+
+    review = {"title": "demo", "summary": "Delaware law.", "main_risks": ["jury"],
+              "clauses": [{"type": "Governing Law", "text": "governed by Delaware law", "start": 0, "end": 24,
+                           "risk": "Medium", "reason": "r"},
+                          {"type": "Governing Law", "text": "waives trial by jury", "start": 30, "end": 50,
+                           "risk": "High", "reason": "r"},
+                          {"type": "Audit Rights", "text": "may audit the books", "start": 60, "end": 79,
+                           "risk": "Low", "reason": "r"}]}
+    llm = L()
+    res = revise(llm, review, "We moved to Kazakhstan law, deleted the jury waiver, added a liability cap.",
+                 workers=1)
+    assert res["version"] == 2 and res["summary"] == "Now Kazakhstan law."
+    assert [c["type"] for c in res["clauses"]] == ["Governing Law", "Audit Rights", "Cap On Liability"]
+    assert res["clauses"][1]["risk"] == "Low" and res["clauses"][1]["start"] == 60
+    assert [(c["action"], c["old_risk"], c["new_risk"]) for c in res["changes"]] == [
+        ("modify", "Medium", "Low"), ("remove", "High", "removed"), ("add", "", "Low")]
+    assert review["clauses"][0]["text"] == "governed by Delaware law"
+    assert llm.n == 3
+    md = render_markdown("demo", res)
+    assert "(version 2)" in md and "Lawyer's changes" in md and "changed by the lawyer" in md
+    assert "Previous summary:* Delaware law." in md
+    assert base_stem("my_contract_v3") == "my_contract" and base_stem("my_contract") == "my_contract"
