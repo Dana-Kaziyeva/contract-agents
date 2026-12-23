@@ -8,6 +8,9 @@ Four agents, each with one job, orchestrated by plain Python passing JSON:
 2. **Risk Assessor** - rates each clause Low / Medium / High with a reason.
 3. **Verifier** - checks quotes and reasons against the contract (code string matching first, then an LLM check).
 4. **Summarizer** - short summary and main risks.
+5. **Revision Agent** - works with a lawyer after the review: reads the lawyer's notes about what was changed in
+   the contract, updates the clause list, re-rates only the changed clauses (reuses the Risk Assessor) and writes a
+   new summary (reuses the Summarizer) that says what changed and how the risk moved.
 
 Compared with a **single-agent baseline** (same model, same chunks, one prompt) and an **ablation**
 (single agent + Verifier only). Only open-source models are used: an open-weights LLM served locally
@@ -25,6 +28,10 @@ tests/test_core.py          unit tests (no LLM needed)
 `python -m contract_review.evaluate review --file contract.txt` runs the four agents and writes a short
 report (`reports/<name>.md` and `.json`): summary, main risks, and every key clause with its risk rating and
 exact contract text. `--from-results results` renders reports from saved multi-agent results without any LLM.
+`python -m contract_review.evaluate revise --review reports/contract.json --notes "We changed ..."` is the lawyer
+loop: it writes `reports/contract_v2.md` / `.json`. Run it again on `contract_v2.json` for a third round.
+Clauses changed by the lawyer are marked as such in the report: they come from the notes, not from the contract,
+so the string check does not apply to them. There is no CUAD evaluation for this step (CUAD has no amendments).
 The single-agent baseline and the ablation exist only to evaluate the product, as planned in the proposal.
 
 ## Metrics
